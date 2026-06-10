@@ -1,0 +1,1420 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Soldado de Milei v3 - La Motosierra del Pueblo</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body {
+    background:#050510;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    min-height:100vh; min-height:100dvh;
+    font-family:'Courier New',monospace;
+    overflow:hidden;
+    user-select:none;
+    touch-action:none;
+  }
+  #wrap {
+    position:relative;
+    display:inline-block;
+    /* Escala el juego para que entre en cualquier pantalla */
+    width: min(640px, 100vw);
+  }
+  canvas {
+    display:block;
+    width:100%; height:auto;
+    image-rendering:pixelated;
+    image-rendering:crisp-edges;
+    border:3px solid #f7c948;
+    box-shadow:0 0 50px #f7c94870, 0 0 100px #f7c94830;
+  }
+  #sub {
+    color:#f7c948; font-size:12px; letter-spacing:4px;
+    text-transform:uppercase; margin-top:6px;
+    text-align:center; text-shadow:0 0 10px #f7c948;
+  }
+  #ctrl {
+    color:#666; font-size:10px; margin-top:3px;
+    text-align:center; letter-spacing:2px;
+  }
+
+  /* ── BOTONES TÁCTILES ── */
+  #touch-pad {
+    position:absolute;
+    bottom:44px; left:8px;
+    display:flex; flex-direction:column;
+    align-items:center; gap:4px;
+    pointer-events:none;
+  }
+  .dpad-row { display:flex; gap:4px; }
+
+  .tbtn {
+    pointer-events:all;
+    width:58px; height:58px;
+    border-radius:50%;
+    background:rgba(247,201,72,0.18);
+    border:2px solid rgba(247,201,72,0.55);
+    color:#f7c948;
+    font-size:22px; font-weight:bold;
+    display:flex; align-items:center; justify-content:center;
+    cursor:pointer;
+    transition:background 0.08s;
+    box-shadow:0 0 10px rgba(247,201,72,0.2);
+    /* sin text-select ni zoom en doble tap */
+    -webkit-user-select:none; user-select:none;
+  }
+  .tbtn:active, .tbtn.pressed {
+    background:rgba(247,201,72,0.45);
+    box-shadow:0 0 18px rgba(247,201,72,0.5);
+  }
+  /* espacio vacío donde no hay botón (centro del dpad) */
+  .tbtn-gap { width:58px; height:58px; pointer-events:none; }
+
+  #btn-atk {
+    pointer-events:all;
+    position:absolute;
+    bottom:44px; right:10px;
+    width:80px; height:80px;
+    border-radius:50%;
+    background:rgba(255,80,0,0.22);
+    border:3px solid rgba(255,120,0,0.7);
+    color:#ff8800;
+    font-size:26px; font-weight:bold;
+    display:flex; align-items:center; justify-content:center;
+    flex-direction:column; line-height:1.1;
+    cursor:pointer;
+    box-shadow:0 0 16px rgba(255,80,0,0.35);
+    -webkit-user-select:none; user-select:none;
+  }
+  #btn-atk span { font-size:9px; color:#ffcc00; letter-spacing:1px; }
+  #btn-atk:active, #btn-atk.pressed {
+    background:rgba(255,100,0,0.5);
+    box-shadow:0 0 28px rgba(255,80,0,0.7);
+  }
+
+  /* En pantallas grandes los botones quedan chicos y discretos;
+     en móvil son perfectamente usables */
+  @media (max-width:500px) {
+    .tbtn { width:64px; height:64px; font-size:26px; }
+    #btn-atk { width:88px; height:88px; font-size:30px; }
+    #sub { font-size:10px; letter-spacing:2px; }
+    #ctrl { display:none; }
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="640" height="360"></canvas>
+
+  <!-- D-pad izquierdo -->
+  <div id="touch-pad">
+    <div class="dpad-row">
+      <div class="tbtn-gap"></div>
+      <button class="tbtn" id="btn-up">▲</button>
+      <div class="tbtn-gap"></div>
+    </div>
+    <div class="dpad-row">
+      <button class="tbtn" id="btn-left">◀</button>
+      <div class="tbtn-gap"></div>
+      <button class="tbtn" id="btn-right">▶</button>
+    </div>
+  </div>
+
+  <!-- Botón de ataque derecho -->
+  <button id="btn-atk">⚡<span>ATACAR</span></button>
+
+  <div id="sub">⚡ SOLDADO DE MILEI SOFTWARE ⚡</div>
+  <div id="ctrl">← → MOVER &nbsp;|&nbsp; ↑ SALTAR &nbsp;|&nbsp; Z / ESPACIO ATACAR &nbsp;|&nbsp; M SILENCIAR</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const W = 640, H = 360;
+
+// ═══════════════════════════════════════════
+//  AUDIO ENGINE — Web Audio API (sin archivos)
+// ═══════════════════════════════════════════
+let AC = null;          // AudioContext
+let masterGain = null;  // volumen global
+let muted = false;
+let chainsawNodes = null;
+let bgMusicTimeout = null;
+let bgNoteIdx = 0;
+let bgRunning = false;
+
+// Inicializar al primer gesto del usuario
+function initAudio() {
+  if (AC) return;
+  AC = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = AC.createGain();
+  masterGain.gain.value = 0.55;
+  masterGain.connect(AC.destination);
+}
+
+function setMute(m) {
+  muted = m;
+  if (masterGain) masterGain.gain.value = muted ? 0 : 0.55;
+}
+
+// — generador de ruido blanco —
+function whiteNoise(dur, vol=0.4, lpFreq=4000) {
+  if (!AC || muted) return;
+  const frames = AC.sampleRate * dur;
+  const buf = AC.createBuffer(1, frames, AC.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i=0;i<frames;i++) d[i]=(Math.random()*2-1)*Math.exp(-i/(frames*0.5));
+  const src = AC.createBufferSource();
+  src.buffer = buf;
+  const lp = AC.createBiquadFilter();
+  lp.type='lowpass'; lp.frequency.value=lpFreq;
+  const g = AC.createGain(); g.gain.value=vol;
+  src.connect(lp); lp.connect(g); g.connect(masterGain);
+  src.start();
+}
+
+// — oscilador con envolvente —
+function osc(type, freq, dur, vol=0.2, freqEnd=null, delay=0) {
+  if (!AC) return;
+  const o = AC.createOscillator();
+  const g = AC.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, AC.currentTime+delay);
+  if (freqEnd) o.frequency.exponentialRampToValueAtTime(freqEnd, AC.currentTime+delay+dur*0.9);
+  g.gain.setValueAtTime(vol, AC.currentTime+delay);
+  g.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime+delay+dur);
+  o.connect(g); g.connect(masterGain);
+  o.start(AC.currentTime+delay);
+  o.stop(AC.currentTime+delay+dur);
+}
+
+// ── Sonidos del juego ────────────────────────────────
+
+function sndJump() {
+  osc('square', 180, 0.12, 0.12, 540);
+  osc('triangle', 300, 0.08, 0.06, 600, 0.02);
+}
+
+function sndHit() {               // golpe a enemigo
+  whiteNoise(0.08, 0.35, 3000);
+  osc('sawtooth', 300, 0.08, 0.15, 80);
+}
+
+function sndKill() {              // enemigo eliminado
+  whiteNoise(0.18, 0.6, 5000);
+  osc('sine', 120, 0.4, 0.35, 25);
+  osc('square', 440, 0.05, 0.2, 880, 0.02);
+  osc('square', 880, 0.05, 0.15, 1760, 0.07);
+}
+
+function sndPlayerHurt() {        // Milei recibe daño
+  osc('sawtooth', 440, 0.06, 0.25);
+  osc('sawtooth', 320, 0.15, 0.2, 80, 0.06);
+  whiteNoise(0.1, 0.3, 8000);
+}
+
+function sndCombo() {             // combo
+  const notes=[523,659,784,1047];
+  notes.forEach((f,i)=>osc('square',f,0.06,0.12,null,i*0.05));
+}
+
+function sndWaveStart() {         // nueva oleada
+  [330,392,494,659].forEach((f,i)=>osc('square',f,0.1,0.14,null,i*0.08));
+}
+
+function sndGameOver() {          // game over
+  [440,392,330,220].forEach((f,i)=>osc('triangle',f,0.35,0.18,f*0.5,i*0.28));
+  osc('sine',110,1.2,0.2,40,1.1);
+}
+
+function sndVictory() {           // victoria
+  const melody=[523,659,784,1047,784,1047,1175,1047];
+  melody.forEach((f,i)=>osc('square',f,0.12,0.18,null,i*0.1));
+  osc('triangle',262,1.2,0.15,null,0.8);
+  [262,330,392,523].forEach((f,i)=>osc('triangle',f,0.4,0.12,null,0.85+i*0.12));
+}
+
+// ── Motosierra continua ──────────────────────────────
+function chainsawStart() {
+  if (!AC || chainsawNodes || muted) return;
+  const t = AC.currentTime;
+
+  // Oscilador principal (rumble de motor)
+  const o1 = AC.createOscillator();
+  o1.type = 'sawtooth';
+  o1.frequency.value = 90;
+
+  // Oscilador secundario (armónico)
+  const o2 = AC.createOscillator();
+  o2.type = 'sawtooth';
+  o2.frequency.value = 135;
+
+  // LFO de vibrato (simula dientes)
+  const lfo = AC.createOscillator();
+  lfo.type = 'sawtooth';
+  lfo.frequency.value = 22;
+  const lfoG = AC.createGain();
+  lfoG.gain.value = 18;
+  lfo.connect(lfoG);
+  lfoG.connect(o1.frequency);
+  lfoG.connect(o2.frequency);
+
+  // Distorsión (wave shaper)
+  const dist = AC.createWaveShaper();
+  const curve = new Float32Array(256);
+  for (let i=0;i<256;i++) { const x=i*2/256-1; curve[i]=x*(3+8)/(1+8*Math.abs(x)); }
+  dist.curve = curve;
+
+  // Filtro LP para quitarle chillido
+  const lp = AC.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 900;
+
+  // Gain envelope (fade-in rápido)
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.22, t+0.04);
+
+  o1.connect(dist); o2.connect(dist);
+  dist.connect(lp); lp.connect(g); g.connect(masterGain);
+
+  lfo.start(t); o1.start(t); o2.start(t);
+  chainsawNodes = { o1, o2, lfo, g };
+}
+
+function chainsawStop() {
+  if (!AC || !chainsawNodes) return;
+  const t = AC.currentTime;
+  chainsawNodes.g.gain.setTargetAtTime(0, t, 0.06);
+  const nodes = chainsawNodes;
+  chainsawNodes = null;
+  setTimeout(()=>{ try{ nodes.o1.stop(); nodes.o2.stop(); nodes.lfo.stop(); }catch(e){} }, 300);
+}
+
+// ── Música de fondo 8-bit ────────────────────────────
+// Progresión en La menor con groove agresivo
+const BG_MEL  = [220,247,262,294,262,247,220,196, 220,262,294,330,294,262,196,220, 247,294,330,392,330,294,247,220, 262,330,392,440,392,330,262,220];
+const BG_BASS = [110,110,131,131, 110,110, 98, 98, 110,110,131,131, 110, 98, 98,110, 123,123,131,131, 123,123, 98, 98, 131,131,147,147, 131, 98, 98,131];
+const BG_BPM  = 172;
+
+function bgTick() {
+  if (!AC || !bgRunning) return;
+  const noteDur = 60/BG_BPM;
+  const ni = bgNoteIdx % BG_MEL.length;
+
+  // Melodía
+  osc('square', BG_MEL[ni],  noteDur*0.75, 0.055);
+  // Bajo
+  osc('triangle', BG_BASS[ni], noteDur*0.6, 0.06);
+  // Percusión cada 4 notas
+  if (ni%4===0) whiteNoise(0.06, 0.18, 2500);         // bombo
+  if (ni%4===2) whiteNoise(0.04, 0.1,  8000);         // redoblante
+
+  bgNoteIdx++;
+  bgMusicTimeout = setTimeout(bgTick, noteDur*1000);
+}
+
+function bgMusicStart() {
+  if (bgRunning || !AC) return;
+  bgRunning = true;
+  bgNoteIdx = 0;
+  bgTick();
+}
+
+function bgMusicStop() {
+  bgRunning = false;
+  if (bgMusicTimeout) { clearTimeout(bgMusicTimeout); bgMusicTimeout=null; }
+}
+
+const GROUND = H - 65;
+
+// ═══════════════════════════════════════════
+//  TEXT HELPER — outline en todo el texto
+// ═══════════════════════════════════════════
+function drawText(text, x, y, size, color, strokeW=3, align='left', baseline='alphabetic') {
+  ctx.save();
+  ctx.font = `bold ${size}px 'Courier New', monospace`;
+  ctx.textAlign = align;
+  ctx.textBaseline = baseline;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = strokeW;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+// Pill label (fondo redondeado + texto)
+function drawPillLabel(text, cx, cy, bgColor='rgba(0,0,0,0.82)', textColor='#ffe033', size=11) {
+  ctx.save();
+  ctx.font = `bold ${size}px 'Courier New', monospace`;
+  ctx.textAlign = 'center';
+  const tw = ctx.measureText(text).width;
+  const pw = tw + 14, ph = size + 8;
+  const px = cx - pw/2, py = cy - ph/2;
+  // Borde brillante
+  ctx.fillStyle = '#f7c94860';
+  roundRect(px-1, py-1, pw+2, ph+2, 6);
+  ctx.fill();
+  ctx.fillStyle = bgColor;
+  roundRect(px, py, pw, ph, 5);
+  ctx.fill();
+  // Texto con stroke
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#000';
+  ctx.strokeText(text, cx, cy + size/2 - 1);
+  ctx.fillStyle = textColor;
+  ctx.fillText(text, cx, cy + size/2 - 1);
+  ctx.restore();
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w, y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r, y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x, y+r); ctx.arcTo(x,y,x+r,y,r);
+  ctx.closePath();
+}
+
+// ═══════════════════════════════════════════
+//  SPRITE ENGINE (pixel art, scale=3)
+// ═══════════════════════════════════════════
+const SC = 3;
+const PAL = {
+  // Milei
+  mSkin:'#f4b67a', mHair:'#c89010', mHair2:'#e8aa20',
+  mSuit:'#1a3a6b', mSuit2:'#223f78', mTie:'#cc2200',
+  mShirt:'#f0f0f0', mShoe:'#1a0f00', mChain:'#b0b0b0',
+  // Cristina
+  ckHair:'#111111', ckSuit:'#5a0090', ckSuit2:'#6a10a0', ckSkin:'#e8b07a',
+  // Massa
+  msHair:'#3a2510', msSuit:'#243660', msSuit2:'#2e4070', msSkin:'#ebc080',
+  // Alberto
+  abHair:'#6a5040', abSuit:'#383838', abSkin:'#e0a870', abGlass:'#2a2a2a',
+  // Kicillof
+  kiHair:'#151515', kiSuit:'#1a4a1a', kiSuit2:'#245a24', kiSkin:'#ddaa70',
+  // Abstract enemies
+  infR:'#ff2200', infY:'#ffcc00', infO:'#ff8800',
+  defR:'#cc0000', defY:'#ffee00',
+  izqR:'#cc0000', izqD:'#880000',
+  // Periodismo TV
+  tvB:'#555566', tvB2:'#444455', tvScr:'#0a2a0a', tvScrL:'#00ff44',
+  tvScrD:'#003a10', tvAnt:'#888899', tvLeg:'#333344',
+};
+
+function px(key) { return PAL[key] || key; }
+
+function drawSprite(rows, x, y, flipX=false, bobY=0) {
+  const h = rows.length;
+  const w = rows[0].length;
+  const by = bobY|0;
+  ctx.save();
+  if (flipX) {
+    // Borde derecho del sprite como pivote, luego escalar -1 en X
+    // Pixel en columna c queda en pantalla: origX + (w-c)*SC
+    ctx.translate(x + w * SC, 0);
+    ctx.scale(-1, 1);
+    for (let r = 0; r < h; r++) {
+      for (let c = 0; c < w; c++) {
+        const col = rows[r][c];
+        if (col && col !== '.') {
+          ctx.fillStyle = px(col);
+          ctx.fillRect(c * SC, y + r * SC + by, SC, SC);
+        }
+      }
+    }
+  } else {
+    for (let r = 0; r < h; r++) {
+      for (let c = 0; c < w; c++) {
+        const col = rows[r][c];
+        if (col && col !== '.') {
+          ctx.fillStyle = px(col);
+          ctx.fillRect(x + c * SC, y + r * SC + by, SC, SC);
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ── MILEI (18 × 26) ──────────────────────────────────
+const SPR_MILEI = [
+// 0  Hair wild
+['.','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair','.'],
+['.','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','.'],
+['mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair','mHair2','mHair','mHair'],
+// 3  Face
+['.','mHair','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mHair','.'],
+['.','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','.'],
+['.','mSkin','mSkin','#333','#333','mSkin','mSkin','mSkin','mSkin','mSkin','#333','#333','mSkin','mSkin','mSkin','mSkin','mSkin','.'],
+['.','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','.'],
+['.','mSkin','mSkin','mSkin','#bb3300','#bb3300','#bb3300','#bb3300','#bb3300','#bb3300','#bb3300','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','.'],
+['.','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','mSkin','.'],
+// 9  Collar / shirt
+['.','mShirt','mShirt','mShirt','mShirt','mShirt','mShirt','mTie','mTie','mTie','mShirt','mShirt','mShirt','mShirt','mShirt','mShirt','mShirt','.'],
+// 10-15 Suit body
+['.','mSuit2','mSuit','mSuit','mSuit','mSuit','mTie','mTie','mTie','mTie','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit2','mSuit','.'],
+['mChain','mChain','mSuit2','mSuit','mSuit','mSuit','mTie','#cc2200','mTie','mTie','mSuit','mSuit','mSuit','mSuit','mSuit2','mSuit','mSuit','.'],
+['mChain','mChain','mChain','mSuit2','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit2','mSuit','mSuit','mSuit','.'],
+['#888','mChain','mChain','mChain','mSuit2','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit2','mSuit','mSuit','mSuit','mSuit','.'],
+['#ff6600','#ff8800','#888','mChain','mChain','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','.'],
+['#ff8800','#ffaa00','#ff6600','#888','mChain','mChain','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','.'],
+// 16 Belt
+['.','mSuit','mSuit','mSuit','mSuit','mSuit','#9a7a10','#9a7a10','#9a7a10','#9a7a10','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','mSuit','.'],
+// 17-19 Pants
+['.','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','.'],
+['.','#1a2a4a','#1a2a4a','#1a2a4a','.','.','.','.','.','.','.','.','#1a2a4a','#1a2a4a','#1a2a4a','#1a2a4a','.'],
+['.','#1a2a4a','#1a2a4a','.','.','.','.','.','.','.','.','.','.','#1a2a4a','#1a2a4a','.','.'],
+// 20-21 Legs
+['.','#1a2a4a','#1a2a4a','.','.','.','.','.','.','.','.','.','.','#1a2a4a','#1a2a4a','.','.'],
+['.','#1a2a4a','#1a2a4a','.','.','.','.','.','.','.','.','.','.','#1a2a4a','#1a2a4a','.','.'],
+// 22-23 Knees/calves
+['.','#253a5a','#253a5a','.','.','.','.','.','.','.','.','.','.','#253a5a','#253a5a','.','.'],
+['.','#253a5a','#253a5a','.','.','.','.','.','.','.','.','.','.','#253a5a','#253a5a','.','.'],
+// 24-25 Shoes
+['.','mShoe','mShoe','mShoe','.','.','.','.','.','.','.','.','.','.','mShoe','mShoe','.'],
+['.','mShoe','mShoe','mShoe','mShoe','.','.','.','.','.','.','.','.','mShoe','mShoe','mShoe','.'],
+];
+
+// ── CRISTINA (16 × 24) ────────────────────────────────
+const SPR_CRISTINA = [
+['.','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','.','.'],
+['.','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','ckHair','.'],
+['.','ckHair','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckHair','.'],
+['.','ckSkin','ckSkin','#333','#333','ckSkin','ckSkin','ckSkin','ckSkin','#333','#333','ckSkin','ckSkin','ckSkin','ckSkin','.'],
+['.','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','.'],
+['.','ckSkin','ckSkin','ckSkin','#cc2244','#cc2244','#cc2244','#cc2244','#cc2244','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','.'],
+['.','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','ckSkin','.'],
+['.','#f5f5f5','#f5f5f5','#f5f5f5','#f5f5f5','#880088','#880088','#880088','#880088','#f5f5f5','#f5f5f5','#f5f5f5','#f5f5f5','#f5f5f5','#f5f5f5','.'],
+['.','ckSuit2','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit2','.'],
+['.','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','.'],
+['.','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','.'],
+['.','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','.'],
+['.','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','ckSuit','.'],
+['.','#1a1050','#1a1050','#1a1050','#1a1050','#7a6000','#7a6000','#7a6000','#1a1050','#1a1050','#1a1050','#1a1050','#1a1050','#1a1050','#1a1050','.'],
+['.','#1a1050','#1a1050','#1a1050','.','.','.','.','.','.','#1a1050','#1a1050','#1a1050','#1a1050','#1a1050','.'],
+['.','#1a1050','#1a1050','.','.','.','.','.','.','.','.','#1a1050','#1a1050','#1a1050','.','.'],
+['.','#1a1050','#1a1050','.','.','.','.','.','.','.','.','#1a1050','#1a1050','.','.','.',],
+['.','#1a1050','#1a1050','.','.','.','.','.','.','.','.','#1a1050','#1a1050','.','.','.',],
+['.','#111','#111','.','.','.','.','.','.','.','.','#111','#111','.','.','.'],
+['.','#111','#111','#111','.','.','.','.','.','.','#111','#111','#111','.','.','.'],
+['.','#0a0820','#0a0820','#0a0820','#0a0820','.','.','.','.','#0a0820','#0a0820','#0a0820','#0a0820','.','.','.'],
+['.','#0a0820','#0a0820','#0a0820','#0a0820','#0a0820','.','.','#0a0820','#0a0820','#0a0820','#0a0820','#0a0820','.','.','.'],
+];
+
+// ── MASSA (15 × 21) ───────────────────────────────────
+const SPR_MASSA = [
+['.','msHair','msHair','msHair','msHair','msHair','msHair','msHair','msHair','msHair','msHair','msHair','msHair','.','.'],
+['.','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','.','.'],
+['.','msSkin','msSkin','#333','#333','msSkin','msSkin','msSkin','msSkin','#333','#333','msSkin','msSkin','.','.'],
+['.','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','.','.'],
+['.','msSkin','msSkin','msSkin','msSkin','#bb3333','#bb3333','#bb3333','msSkin','msSkin','msSkin','msSkin','msSkin','.','.'],
+['.','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','msSkin','.','.'],
+['.','#eee','#eee','#eee','#eee','#cc3300','#cc3300','#cc3300','#eee','#eee','#eee','#eee','#eee','.','.'],
+['.','msSuit2','msSuit','msSuit','msSuit','#cc3300','#cc3300','#cc3300','msSuit','msSuit','msSuit','msSuit','msSuit2','.','.'],
+['.','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','.','.'],
+['.','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','.','.'],
+['.','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','.','.'],
+['.','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','msSuit','.','.'],
+['.','#203050','#203050','#203050','#203050','#7a6000','#7a6000','#7a6000','#203050','#203050','#203050','#203050','#203050','.','.'],
+['.','#203050','#203050','#203050','.','.','.','.','.','.','#203050','#203050','#203050','.','.'],
+['.','#203050','#203050','.','.','.','.','.','.','.','.','#203050','#203050','.','.'],
+['.','#203050','#203050','.','.','.','.','.','.','.','.','#203050','#203050','.','.'],
+['.','#111','#111','.','.','.','.','.','.','.','.','#111','#111','.','.'],
+['.','#111','#111','#111','.','.','.','.','.','.','#111','#111','#111','.','.'],
+['.','#0a0f20','#0a0f20','#0a0f20','.','.','.','.','.','.','#0a0f20','#0a0f20','#0a0f20','.','.'],
+['.','#0a0f20','#0a0f20','#0a0f20','#0a0f20','.','.','.','.','#0a0f20','#0a0f20','#0a0f20','#0a0f20','.','.'],
+];
+
+// ── ALBERTO (15 × 21) ─────────────────────────────────
+const SPR_ALBERTO = [
+['.','abHair','abHair','abHair','abHair','abHair','abHair','abHair','abHair','abHair','abHair','abHair','abHair','.','.'],
+['.','abHair','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abHair','.','.'],
+['.','abSkin','abGlass','abGlass','abGlass','abSkin','abSkin','abGlass','abGlass','abGlass','abSkin','abSkin','abSkin','.','.'],
+['.','abSkin','abGlass','#99bbff','#99bbff','abGlass','abGlass','#99bbff','#99bbff','abGlass','abSkin','abSkin','abSkin','.','.'],
+['.','abSkin','abGlass','abGlass','abGlass','abSkin','abSkin','abGlass','abGlass','abGlass','abSkin','abSkin','abSkin','.','.'],
+['.','abSkin','abSkin','abSkin','abSkin','#bb4444','#bb4444','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','.','.'],
+['.','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','abSkin','.','.'],
+['.','#eee','#eee','#eee','#eee','#777','#777','#777','#eee','#eee','#eee','#eee','#eee','.','.'],
+['.','abSuit','abSuit','abSuit','abSuit','#777','#777','#777','abSuit','abSuit','abSuit','abSuit','abSuit','.','.'],
+['.','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','.','.'],
+['.','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','.','.'],
+['.','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','abSuit','.','.'],
+['.','#2a2a2a','#2a2a2a','#2a2a2a','#2a2a2a','#6a5500','#6a5500','#2a2a2a','#2a2a2a','#2a2a2a','#2a2a2a','#2a2a2a','#2a2a2a','.','.'],
+['.','#2a2a2a','#2a2a2a','#2a2a2a','.','.','.','.','.','.','#2a2a2a','#2a2a2a','.','.','.',],
+['.','#2a2a2a','#2a2a2a','.','.','.','.','.','.','.','.','#2a2a2a','.','.','.',],
+['.','#2a2a2a','#2a2a2a','.','.','.','.','.','.','.','.','#2a2a2a','.','.','.',],
+['.','#111','#111','.','.','.','.','.','.','.','.','#111','.','.','.'],
+['.','#111','#111','#111','.','.','.','.','.','.','#111','#111','.','.','.',],
+['.','#080808','#080808','#080808','.','.','.','.','.','.','#080808','#080808','.','.','.',],
+['.','#080808','#080808','#080808','#080808','.','.','.','.','#080808','#080808','#080808','.','.','.',],
+];
+
+// ── KICILLOF (15 × 20) ────────────────────────────────
+const SPR_KICILLOF = [
+['.','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','.','.'],
+['.','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','.','.'],
+['.','kiSkin','kiSkin','#333','#333','kiSkin','kiSkin','kiSkin','kiSkin','#333','#333','kiSkin','kiSkin','.','.'],
+['.','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','.','.'],
+['.','kiSkin','kiSkin','kiSkin','kiSkin','#cc3333','#cc3333','#cc3333','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','.','.'],
+['.','kiHair','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiSkin','kiHair','.','.'],
+['.','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','kiHair','.','.'],
+['.','#eee','#eee','#eee','#eee','#cc0000','#cc0000','#cc0000','#eee','#eee','#eee','#eee','#eee','.','.'],
+['.','kiSuit2','kiSuit','kiSuit','kiSuit','#cc0000','#cc0000','#cc0000','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit2','.','.'],
+['.','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','.','.'],
+['.','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','.','.'],
+['.','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','kiSuit','.','.'],
+['.','#103010','#103010','#103010','#103010','#4a3800','#4a3800','#4a3800','#103010','#103010','#103010','#103010','#103010','.','.'],
+['.','#103010','#103010','.','.','.','.','.','.','.','.','#103010','.','.','.',],
+['.','#103010','#103010','.','.','.','.','.','.','.','.','#103010','.','.','.',],
+['.','#111','#111','.','.','.','.','.','.','.','.','#111','.','.','.'],
+['.','#111','#111','#111','.','.','.','.','.','.','#111','#111','.','.','.',],
+['.','#050e05','#050e05','#050e05','.','.','.','.','.','.','#050e05','#050e05','.','.','.',],
+['.','#050e05','#050e05','#050e05','#050e05','.','.','.','.','#050e05','#050e05','#050e05','.','.','.',],
+];
+
+// ── INFLACION (money bag on fire, 14x14) ──────────────
+const SPR_INFLACION = [
+['.','.','.','infY','infY','infY','infY','infY','infY','infY','.','.','.','.' ],
+['.','.','infY','infO','infO','infO','infO','infO','infO','infO','infY','.','.','.'],
+['.','infY','infO','infR','#ff4400','#ff4400','#ff4400','#ff4400','infR','infO','infY','.','.','.'],
+['.','infY','infO','infR','infY','infY','infY','infY','infR','infO','infY','.','.','.'],
+['infR','infY','infO','infY','infY','#fff','infY','infY','infO','infY','infR','.','.','.',],
+['infR','infR','infY','infO','infY','infY','infY','infO','infY','infR','infR','.','.','.',],
+['.','infR','infR','infY','infO','infY','infO','infY','infR','infR','.','.','.','.',],
+['.','.','.','infR','infR','infO','infR','infR','.','.','.','.','.','.'],
+['.','.','infR','infR','#ff6600','#ff8800','#ff6600','infR','infR','.','.','.','.','.'],
+['.','infR','#ff6600','#ff8800','#ffaa00','#ffcc00','#ffaa00','#ff8800','#ff6600','infR','.','.','.','.',],
+['.','.','.','infR','#ff8800','#ffcc00','#ff8800','infR','.','.','.','.','.','.',],
+['.','.','.','.','.','.','.','.','.','.','.','.','.','.'],
+];
+
+// ── DEFICIT (monster, 13x13) ──────────────────────────
+const SPR_DEFICIT = [
+['.','.','defR','defR','defR','defR','defR','defR','defR','defR','.','.','.',],
+['.','defR','#ee1100','#ee1100','#ee1100','#ee1100','#ee1100','#ee1100','#ee1100','#ee1100','defR','.','.'],
+['defR','#ee1100','defR','#ffff00','#ffff00','#ffff00','#ffff00','#ffff00','#ffff00','defR','#ee1100','defR','.'],
+['defR','#ee1100','defR','#ffff00','.','.','.','.','#ffff00','defR','#ee1100','defR','.'],
+['defR','#ee1100','defR','#ffff00','.','.','.','.','#ffff00','defR','#ee1100','defR','.'],
+['defR','#ee1100','defR','defR','defR','defR','defR','defR','defR','defR','#ee1100','defR','.'],
+['defR','#ee1100','defR','defR','.','.','.','.','defR','defR','#ee1100','defR','.'],
+['.','defR','defR','.','.','.','.','.','.','defR','defR','.','.'],
+['.','defR','.','.','.','.','.','.','.','.','defR','.','.'],
+['.','defR','.','.','.','.','.','.','.','.','defR','.','.'],
+['.','.','.','.','.','.','.','.','.','.','.','.','.',],
+];
+
+// ── IZQUIERDA (fist, 12x12) ───────────────────────────
+const SPR_IZQ = [
+['.','.','.','.','.','.','.','.','.','.','.','.'],
+['.','.','izqD','izqR','.','.','.','.','.','.','.','.'],
+['.','.','izqD','izqR','izqR','.','.','.','.','.','.','.',],
+['.','izqD','izqR','izqR','izqR','izqR','.','.','.','.','.','.'],
+['.','izqD','izqR','izqR','izqR','izqR','izqR','.','.','.','.','.',],
+['izqD','izqR','izqR','izqR','#ff4400','#ff4400','#ff4400','izqR','.','.','.','.'],
+['izqD','izqR','izqR','#ff4400','#ff6600','#ff8800','#ff8800','#ff6600','izqR','.','.','.'],
+['izqD','izqR','#ff4400','#ff6600','#ff8800','#ff8800','#ff8800','#ff6600','#ff4400','izqR','.','.'],
+['.','izqD','izqR','#ff6600','#ff8800','#ff8800','#ff8800','#ff6600','izqR','.','.','.',],
+['.','.','izqD','izqR','#ff6600','#ff8800','#ff6600','izqR','.','.','.','.'],
+['.','.','.','.','izqD','izqR','izqD','.','.','.','.','.',],
+['.','.','.','.','.','.','.','.','.','.','.','.'],
+];
+
+// ── PERIODISMO (TV, 16 × 16) ──────────────────────────
+// Tele vieja con antenas, pantalla verde con barras de "FAKE NEWS"
+const SPR_TV = [
+//   antenas
+['.','.','.','.','.','tvAnt','.','.','.','.','tvAnt','.','.','.','.','.'],
+['.','.','.','.','tvAnt','tvAnt','.','.','.','tvAnt','tvAnt','.','.','.','.','.'],
+['.','.','.','tvAnt','.','.','.','.','.','.','.','.','.','.','.','.'],
+// cuerpo TV
+['.','tvB2','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB','tvB2','.'],
+['.','tvB','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvB','.'],
+// pantalla: barras de "noticias"
+['.','tvB','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvB','.'],
+['.','tvB','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvB','.'],
+['.','tvB','tvScrD','tvScrD','tvScrL','tvScrD','tvScrD','tvScrD','tvScrL','tvScrD','tvScrD','tvScrL','tvScrD','tvScrD','tvB','.'],
+['.','tvB','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvB','.'],
+['.','tvB','tvScrL','tvScrL','tvScrL','tvScrL','tvScrD','tvScrD','tvScrD','tvScrL','tvScrL','tvScrL','tvScrL','tvScrL','tvB','.'],
+['.','tvB','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvScr','tvB','.'],
+['.','tvB','tvScrD','tvScrL','tvScrD','tvScrL','tvScrD','tvScrL','tvScrD','tvScrL','tvScrD','tvScrL','tvScrD','tvScrL','tvB','.'],
+// borde inferior + botoneras
+['.','tvB2','tvB','tvB','tvB','tvB','#ff4400','tvB','tvB','#00aaff','tvB','tvB','tvB','tvB','tvB2','.'],
+['.','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','tvB2','.'],
+// patas
+['.','.','tvLeg','tvLeg','.','.','.','.','.','.','.','.','tvLeg','tvLeg','.','.'],
+['.','.','tvLeg','tvLeg','.','.','.','.','.','.','.','.','tvLeg','tvLeg','.','.'],
+];
+
+// ═══════════════════════════════════════════
+//  ENEMY TYPE DEFINITIONS
+// ═══════════════════════════════════════════
+const ETYPES = [
+  { name:'💸 INFLACIÓN',  sprite:SPR_INFLACION, hp:2, spd:1.3, score:100, w:14, h:12, col:'#ff8800' },
+  { name:'📉 DÉFICIT',    sprite:SPR_DEFICIT,   hp:2, spd:1.0, score:100, w:13, h:11, col:'#ff2200' },
+  { name:'✊ IZQUIERDA',  sprite:SPR_IZQ,       hp:3, spd:1.6, score:150, w:12, h:12, col:'#cc0000' },
+  { name:'👑 CRISTINA',   sprite:SPR_CRISTINA,  hp:7, spd:0.7, score:500, w:15, h:22, col:'#aa00ff' },
+  { name:'🎭 MASSA',      sprite:SPR_MASSA,     hp:5, spd:1.0, score:400, w:15, h:20, col:'#4466cc' },
+  { name:'🐻 ALBERTO',    sprite:SPR_ALBERTO,   hp:4, spd:0.9, score:350, w:15, h:20, col:'#446644' },
+  { name:'🏛 KICILLOF',   sprite:SPR_KICILLOF,  hp:5, spd:1.1, score:400, w:15, h:19, col:'#228822' },
+  { name:'📺 PERIODISMO', sprite:SPR_TV,        hp:4, spd:1.2, score:300, w:16, h:16, col:'#00cc88' },
+];
+
+const WAVES = [
+  [0,0,1,7,0,1,2],
+  [0,1,7,0,1,2,7,0],
+  [0,1,2,7,5,0,1,6],
+  [3,0,7,1,4,0,2,5],
+  [3,4,7,5,6,0,1,2,7,3],
+  [0,7,1,2,3,7,4,5,6,0,1],
+  [3,4,7,5,6,3,7,4,5,6,0],
+  [3,4,7,5,6,3,4,7,5,6,3,4],
+];
+
+// ═══════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════
+let state = 'title';
+let P, enemies, particles, score, lives, wave, waveTimer, spawnQ, combo, comboTimer;
+let screenShake = 0, shakeX = 0, shakeY = 0;
+let bgOffset = 0;
+let frameCount = 0;
+
+function initGame() {
+  P = {
+    x:90, y:GROUND - 26*SC,
+    vx:0, vy:0,
+    onGround:false,
+    facingRight:true,
+    attacking:false,
+    atkFrame:0,
+    walkFrame:0, walkTimer:0,
+    invincible:0,
+  };
+  enemies = []; particles = [];
+  score = 0; lives = 3; wave = 0;
+  combo = 0; comboTimer = 0;
+  screenShake = 0;
+  chainsawStop();
+  loadWave(0);
+}
+
+function loadWave(w) {
+  const script = WAVES[Math.min(w, WAVES.length-1)];
+  spawnQ = [...script];
+  waveTimer = 150;
+}
+
+// ═══════════════════════════════════════════
+//  INPUT
+// ═══════════════════════════════════════════
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+
+  // Inicializar audio en el primer gesto
+  initAudio();
+
+  // Mute con M
+  if (e.code==='KeyM') { setMute(!muted); }
+
+  if ((e.code==='Space'||e.code==='KeyZ') && state==='playing') {
+    if (!P.attacking) { P.attacking=true; P.atkFrame=0; chainsawStart(); }
+  }
+  if (['Enter','Space','KeyZ'].includes(e.code)) {
+    if (state==='title') { state='playing'; initGame(); bgMusicStart(); }
+    else if (state==='gameover') { state='title'; bgMusicStop(); }
+    else if (state==='win') { state='title'; bgMusicStop(); }
+  }
+  e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.code]=false; });
+
+// ═══════════════════════════════════════════
+//  BACKGROUND — Ciudad Argentina
+// ═══════════════════════════════════════════
+function drawBG() {
+  // Sky
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#050520');
+  sky.addColorStop(0.55,'#0d1540');
+  sky.addColorStop(1,'#1a0d00');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0,0,W,H);
+
+  // Stars
+  ctx.fillStyle = '#ffffffcc';
+  const starData = [44,71,112,89,165,31,200,55,260,18,310,70,370,42,420,25,490,60,540,38,600,80,630,15];
+  for (let i=0; i<starData.length; i+=2) {
+    const sx = ((starData[i]*3 - bgOffset*0.05) % W + W) % W;
+    const sy = starData[i+1];
+    const blink = Math.sin(frameCount*0.03 + i) > 0.3 ? 1 : 0.4;
+    ctx.globalAlpha = blink * 0.8;
+    ctx.fillRect(sx|0, sy|0, 1, 1);
+  }
+  ctx.globalAlpha = 1;
+
+  // ── Distant buildings layer 1 (slowest) ──
+  ctx.fillStyle = '#0a0a28';
+  const dist = [
+    {x:20,w:55,h:70},{x:100,w:35,h:85},{x:170,w:60,h:55},{x:260,w:45,h:95},
+    {x:340,w:70,h:65},{x:440,w:40,h:80},{x:510,w:65,h:60},{x:600,w:50,h:90},
+  ];
+  dist.forEach(b => {
+    const bx = ((b.x - bgOffset*0.15) % W + W*2) % (W+150) - 100;
+    ctx.fillRect(bx|0, GROUND-b.h, b.w, b.h);
+    // windows
+    for (let wy=GROUND-b.h+8; wy<GROUND-6; wy+=10) {
+      for (let wx=bx+5; wx<bx+b.w-4; wx+=9) {
+        if ((wx+wy)%3!==0) {
+          ctx.fillStyle = '#ffee8818';
+          ctx.fillRect(wx|0,wy|0,4,5);
+          ctx.fillStyle = '#0a0a28';
+        }
+      }
+    }
+    ctx.fillStyle = '#0a0a28';
+  });
+
+  // ── Mid buildings layer 2 ──
+  const mid = [
+    {x:0,w:50,h:100,neon:'#ff00ff'},{x:80,w:40,h:120},{x:150,w:65,h:80,neon:'#00ffff'},
+    {x:250,w:55,h:110},{x:340,w:45,h:90,neon:'#ff8800'},{x:420,w:70,h:100},
+    {x:530,w:50,h:115,neon:'#ff0044'},{x:610,w:60,h:85},
+  ];
+  mid.forEach(b => {
+    const bx = ((b.x - bgOffset*0.3) % W + W*2) % (W+200) - 150;
+    // Building body
+    ctx.fillStyle = '#111128';
+    ctx.fillRect(bx|0, GROUND-b.h, b.w, b.h);
+    // Neon outline on some buildings
+    if (b.neon) {
+      ctx.strokeStyle = b.neon + '60';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx|0, GROUND-b.h, b.w, b.h);
+      // Neon glow
+      ctx.shadowColor = b.neon;
+      ctx.shadowBlur = 8;
+      ctx.strokeRect(bx+1|0, GROUND-b.h+1, b.w-2, b.h-2);
+      ctx.shadowBlur = 0;
+    }
+    // Windows with glow
+    for (let wy=GROUND-b.h+8; wy<GROUND-10; wy+=12) {
+      for (let wx=bx+5; wx<bx+b.w-4; wx+=10) {
+        const lit = Math.sin(wx*0.3+wy*0.2+frameCount*0.01) > 0;
+        if (lit) {
+          ctx.fillStyle = '#ffee8844';
+          ctx.fillRect(wx|0,wy|0,5,6);
+        }
+      }
+    }
+  });
+
+  // ── OBELISCO silhouette ──
+  const obX = ((320 - bgOffset*0.2) % W + W*2) % (W+100) - 50;
+  ctx.fillStyle = '#0e0e30';
+  ctx.fillRect(obX+28|0, GROUND-160, 4, 160); // shaft
+  ctx.fillRect(obX+20|0, GROUND-40, 20, 40);   // base wider
+  // tip
+  ctx.beginPath();
+  ctx.moveTo(obX+28|0, GROUND-160);
+  ctx.lineTo(obX+30|0, GROUND-175);
+  ctx.lineTo(obX+32|0, GROUND-160);
+  ctx.fillStyle = '#141435';
+  ctx.fill();
+
+  // ── Neon sign: BCRA ──
+  const signX = ((180 - bgOffset*0.4) % W + W*2) % (W+80) - 40;
+  ctx.shadowColor = '#ff0000';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#ff4444';
+  drawText('BCRA', signX|0, GROUND-90, 9, '#ff4444', 2, 'left');
+  ctx.shadowBlur = 0;
+
+  // ── Neon sign: DEFICIT ──
+  const signX2 = ((420 - bgOffset*0.35) % W + W*2) % (W+100) - 50;
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 8;
+  drawText('DÉFICIT ↑', signX2|0, GROUND-88, 8, '#ff8800', 2, 'left');
+  ctx.shadowBlur = 0;
+
+  // ── Ground ──
+  ctx.fillStyle = '#120900';
+  ctx.fillRect(0, GROUND, W, H-GROUND);
+  // Ground line
+  ctx.fillStyle = '#2a1800';
+  ctx.fillRect(0, GROUND, W, 5);
+  // Ground tiles with offset
+  for (let tx=((-bgOffset*0.6)%40+40)%40; tx<W+40; tx+=40) {
+    ctx.fillStyle = tx%80<40 ? '#1e1200' : '#160e00';
+    ctx.fillRect(tx|0, GROUND+5, 40, H-GROUND-5);
+  }
+  // Tile lines
+  ctx.fillStyle = '#2a1800';
+  for (let tx=((-bgOffset*0.6)%40+40)%40; tx<W+40; tx+=40) {
+    ctx.fillRect(tx|0, GROUND+5, 1, H-GROUND-5);
+  }
+}
+
+// ═══════════════════════════════════════════
+//  PARTICLES
+// ═══════════════════════════════════════════
+function spawnParts(x, y, col, n=10, type='spark') {
+  for (let i=0; i<n; i++) {
+    const a = Math.random()*Math.PI*2;
+    const spd = type==='spark' ? 2+Math.random()*4 : 1+Math.random()*2.5;
+    particles.push({
+      x, y,
+      vx: Math.cos(a)*spd * (type==='spark'?1.5:1),
+      vy: Math.sin(a)*spd - (type==='spark'?3:1.5),
+      life: type==='smoke' ? 40+Math.random()*20 : 25+Math.random()*15,
+      maxLife: type==='smoke' ? 60 : 40,
+      col, size: type==='smoke' ? 4+Math.random()*4 : 2+Math.random()*3,
+      type, gravity: type==='smoke' ? -0.05 : 0.2,
+    });
+  }
+}
+
+function spawnScoreText(x, y, txt) {
+  particles.push({
+    x, y, vx:0, vy:-1.5,
+    life:75, maxLife:75,
+    col:'#ffcc00', size:0, type:'text', text:txt,
+  });
+}
+
+function updateParts() {
+  for (let i=particles.length-1; i>=0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += p.gravity||0;
+    p.vx *= 0.94;
+    p.life--;
+    if (p.life<=0) particles.splice(i,1);
+  }
+}
+
+function drawParts() {
+  particles.forEach(p => {
+    const a = p.life/p.maxLife;
+    ctx.globalAlpha = a;
+    if (p.type==='text') {
+      drawText(p.text, p.x-24, p.y, 13, '#ffcc00', 3, 'left');
+    } else if (p.type==='smoke') {
+      ctx.fillStyle = p.col;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size*(1+(1-a)*2), 0, Math.PI*2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = p.col;
+      ctx.fillRect(p.x|0, p.y|0, p.size, p.size);
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ═══════════════════════════════════════════
+//  PLAYER
+// ═══════════════════════════════════════════
+function updatePlayer() {
+  if (keys['ArrowLeft']) { P.vx=-3.2; P.facingRight=false; }
+  else if (keys['ArrowRight']) { P.vx=3.2; P.facingRight=true; }
+  else { P.vx*=0.65; }
+
+  if ((keys['ArrowUp']||keys['KeyW'])&&P.onGround) { P.vy=-10.5; P.onGround=false; sndJump(); }
+  P.vy += 0.55;
+  P.x += P.vx; P.y += P.vy;
+
+  if (P.y >= GROUND-26*SC) { P.y=GROUND-26*SC; P.vy=0; P.onGround=true; }
+  P.x = Math.max(8, Math.min(W-8-18*SC, P.x));
+
+  // Walk animation
+  if (Math.abs(P.vx)>0.3 && P.onGround) {
+    P.walkTimer++;
+    if (P.walkTimer>6) { P.walkFrame=(P.walkFrame+1)%4; P.walkTimer=0; }
+  } else { P.walkFrame=0; P.walkTimer=0; }
+
+  // Attack
+  if (P.attacking) {
+    P.atkFrame++;
+    if (P.atkFrame>18) { P.attacking=false; P.atkFrame=0; chainsawStop(); }
+    if (P.atkFrame>=3&&P.atkFrame<=14) {
+      const atkX = P.facingRight ? P.x+14*SC : P.x-50;
+      const atkY = P.y+6*SC;
+      enemies.forEach(e => {
+        if (!e.hitCD && rectsOverlap(atkX,atkY,65,12*SC, e.x,e.y,e.type.w*SC,e.type.h*SC)) {
+          e.hp--;
+          e.hitCD = 18;
+          e.vx = P.facingRight ? 4 : -4;
+          sndHit();
+          spawnParts(e.x+e.type.w*SC/2, e.y+e.type.h*SC/2, '#ff4400', 8, 'spark');
+          spawnParts(e.x+e.type.w*SC/2, e.y+e.type.h*SC/2, '#ff8800', 4, 'smoke');
+          // Chainsaw sparks burst
+          for(let s=0;s<6;s++) {
+            spawnParts(
+              P.facingRight ? P.x+16*SC+Math.random()*30 : P.x-Math.random()*30,
+              P.y+6*SC+Math.random()*20,
+              Math.random()>0.5?'#ffcc00':'#ff6600', 1, 'spark'
+            );
+          }
+          if (e.hp<=0) killEnemy(e);
+        }
+      });
+      // Sparks even without hitting
+      if (P.atkFrame===5||P.atkFrame===9||P.atkFrame===13) {
+        const sx = P.facingRight ? P.x+16*SC+10 : P.x-15;
+        spawnParts(sx, P.y+7*SC, '#ffaa00', 3, 'spark');
+      }
+    }
+  }
+
+  if (P.invincible>0) P.invincible--;
+  bgOffset += P.vx * 0.35;
+}
+
+function killEnemy(e) {
+  sndKill();
+  combo++;
+  comboTimer = 100;
+  if (combo>2) sndCombo();
+  const mult = combo>2 ? combo : 1;
+  const pts = e.type.score * mult;
+  score += pts;
+  screenShake = 10;
+  spawnParts(e.x+e.type.w*SC/2, e.y+e.type.h*SC/2, '#cc2200', 16, 'spark');
+  spawnParts(e.x+e.type.w*SC/2, e.y+e.type.h*SC/2, '#ff8800', 10, 'smoke');
+  spawnParts(e.x+e.type.w*SC/2, e.y+e.type.h*SC/2, '#ffcc00', 8, 'spark');
+  spawnScoreText(e.x+e.type.w*SC/2, e.y-10, `+${pts}${combo>2?' x'+combo+'!':''}`);
+  e.dead = true;
+}
+
+function drawChainsaw(x, y, flip) {
+  // Called when attacking
+  const af = P.atkFrame;
+  const vibX = (af%2===0)?2:-2;
+  const vibY = Math.sin(af*1.2)*2.5;
+  const atkX = flip ? x - 52 + vibX : x + 14*SC + vibX;
+  const atkY = y + 5*SC + vibY;
+
+  // Glow
+  ctx.save();
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 20;
+  // Body of saw
+  ctx.fillStyle = '#888';
+  ctx.fillRect(atkX, atkY, 50, 10);
+  ctx.fillStyle = '#ff6600';
+  ctx.fillRect(atkX+2, atkY+2, 46, 6);
+  // Bright center
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillRect(atkX+4, atkY+3, 42, 4);
+  ctx.shadowBlur = 0;
+  // Teeth top/bottom
+  ctx.fillStyle = '#ccc';
+  for (let t=0;t<7;t++) {
+    ctx.fillRect(atkX+t*7, atkY-3, 5, 4);
+    ctx.fillRect(atkX+t*7, atkY+10, 5, 4);
+  }
+  // Handle
+  ctx.fillStyle = '#5a3000';
+  ctx.fillRect(flip ? atkX+42 : atkX-10, atkY+1, 14, 8);
+  ctx.restore();
+}
+
+function drawPlayer() {
+  if (P.invincible>0 && Math.floor(P.invincible/4)%2===0) return;
+  const px = P.x|0, py = P.y|0;
+
+  // Walk bob (vertical sine)
+  const walkBob = P.onGround && Math.abs(P.vx)>0.3
+    ? Math.sin(P.walkFrame * Math.PI/2) * 2.5
+    : 0;
+
+  // Chainsaw drawn BEHIND player when flipped
+  if (P.attacking && !P.facingRight) drawChainsaw(px, py, true);
+
+  drawSprite(SPR_MILEI, px, py, !P.facingRight, walkBob);
+
+  // Chainsaw drawn IN FRONT when facing right
+  if (P.attacking && P.facingRight) drawChainsaw(px, py, false);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(px+4, GROUND+2, 16*SC-8, 5);
+}
+
+// ═══════════════════════════════════════════
+//  ENEMIES
+// ═══════════════════════════════════════════
+function spawnEnemy(ti) {
+  const t = ETYPES[ti];
+  const fr = Math.random()>0.5;   // 50% desde derecha, 50% desde izquierda
+  enemies.push({
+    type:t, hp:t.hp, maxHp:t.hp,
+    x: fr ? W+20 : -t.w*SC-20,
+    y: GROUND - t.h*SC,
+    vx: fr ? -t.spd : t.spd,
+    vy:0, hitCD:0, dead:false,
+    walkFrame:0, walkTimer:0,
+    facingRight: !fr,
+  });
+}
+
+function updateEnemies() {
+  waveTimer--;
+  if (waveTimer<=0&&spawnQ.length>0) {
+    spawnEnemy(spawnQ.shift());
+    waveTimer = 80+Math.random()*70;
+  }
+  if (spawnQ.length===0&&enemies.length===0) {
+    wave++;
+    if (wave>=8) { bgMusicStop(); chainsawStop(); setTimeout(sndVictory,300); state='win'; return; }
+    sndWaveStart();
+    loadWave(wave);
+  }
+  enemies.forEach(e => {
+    if (e.hitCD>0) { e.hitCD--; e.vx*=0.80; }
+    else e.vx = e.facingRight ? e.type.spd : -e.type.spd;
+    e.x += e.vx;
+    e.walkTimer++;
+    if (e.walkTimer>8) { e.walkFrame=(e.walkFrame+1)%4; e.walkTimer=0; }
+    if (P.invincible===0 && rectsOverlap(e.x,e.y,e.type.w*SC,e.type.h*SC, P.x+4,P.y+8,10*SC,14*SC)) {
+      P.invincible=70; lives--;
+      screenShake=12;
+      combo=0;
+      sndPlayerHurt();
+      spawnParts(P.x+9*SC, P.y+9*SC, '#ff0000', 14, 'spark');
+      spawnParts(P.x+9*SC, P.y+9*SC, '#ff4400', 6, 'smoke');
+      if (lives<=0) { bgMusicStop(); chainsawStop(); setTimeout(sndGameOver,200); state='gameover'; }
+    }
+  });
+  enemies = enemies.filter(e=>!e.dead);
+}
+
+function drawEnemies() {
+  enemies.forEach(e => {
+    const ex=e.x|0, ey=e.y|0;
+    const wb = Math.abs(e.vx)>0.2 ? Math.sin(e.walkFrame*Math.PI/2)*2 : 0;
+
+    drawSprite(e.type.sprite, ex, ey, !e.facingRight, wb);
+
+    // HP bar
+    if (e.hp<e.maxHp) {
+      const bw=e.type.w*SC;
+      ctx.fillStyle='#330000';
+      ctx.fillRect(ex, ey-7, bw, 5);
+      ctx.fillStyle='#ff2200';
+      ctx.fillRect(ex, ey-7, bw*(e.hp/e.maxHp), 5);
+      ctx.strokeStyle='#000'; ctx.lineWidth=1;
+      ctx.strokeRect(ex, ey-7, bw, 5);
+    }
+
+    // Name label — pill with outline text
+    drawPillLabel(e.type.name, ex + e.type.w*SC/2, ey - 18, 'rgba(0,0,0,0.85)', e.type.col, 11);
+
+    // Shadow
+    ctx.fillStyle='rgba(0,0,0,0.25)';
+    ctx.fillRect(ex+2, GROUND+2, e.type.w*SC-4, 4);
+  });
+}
+
+// ═══════════════════════════════════════════
+//  HUD  — always with outline text
+// ═══════════════════════════════════════════
+function drawHUD() {
+  // Top bar solid
+  ctx.fillStyle='rgba(0,0,0,0.78)';
+  ctx.fillRect(0,0,W,30);
+  ctx.fillStyle='#f7c948';
+  ctx.fillRect(0,29,W,2);
+
+  // Bottom bar
+  ctx.fillStyle='rgba(0,0,0,0.78)';
+  ctx.fillRect(0,H-24,W,24);
+  ctx.fillStyle='#f7c948';
+  ctx.fillRect(0,H-24,W,1);
+
+  // SCORE
+  drawText(`PUNTAJE: ${String(score).padStart(8,'0')}`, 10, 20, 14, '#ffcc00', 3);
+
+  // LIVES (heart icons)
+  drawText('VIDAS:', 255, 20, 13, '#ffffff', 3);
+  for (let i=0;i<lives;i++) {
+    drawText('❤', 325+i*20, 20, 14, '#ff3344', 2);
+  }
+
+  // WAVE
+  const waveLabel = `FECHA ${wave+1}/8`;
+  drawText(waveLabel, W-130, 20, 13, '#00ccff', 3);
+
+  // COMBO
+  if (combo>1&&comboTimer>0) {
+    comboTimer--;
+    if (comboTimer<=0) combo=0;
+    const pulse = 1+Math.sin(frameCount*0.2)*0.15;
+    ctx.save();
+    ctx.translate(W/2, 50);
+    ctx.scale(pulse, pulse);
+    drawText(`🔥 COMBO x${combo}!`, -70, 0, 18, '#ff8800', 4, 'left');
+    ctx.restore();
+  }
+
+  // Wave progress bar
+  const totalEn = WAVES[Math.min(wave,WAVES.length-1)].length;
+  const remaining = enemies.length + spawnQ.length;
+  const pct = 1 - (remaining/totalEn);
+  ctx.fillStyle='#222';
+  ctx.fillRect(10, H-15, 160, 8);
+  const barGrad = ctx.createLinearGradient(10,0,170,0);
+  barGrad.addColorStop(0,'#ff4400');
+  barGrad.addColorStop(0.5,'#ffcc00');
+  barGrad.addColorStop(1,'#00ff88');
+  ctx.fillStyle = barGrad;
+  ctx.fillRect(10, H-15, 160*Math.max(0,pct), 8);
+  ctx.strokeStyle='#555'; ctx.lineWidth=1;
+  ctx.strokeRect(10, H-15, 160, 8);
+  drawText('PROGRESO', 176, H-7, 9, '#aaa', 2);
+
+  // Brand bottom center
+  ctx.save();
+  ctx.shadowColor='#f7c948'; ctx.shadowBlur=8;
+  drawText('⚡ SOLDADO DE MILEI SOFTWARE ⚡', W/2, H-7, 10, '#f7c948', 2, 'center');
+  ctx.shadowBlur=0;
+  ctx.restore();
+
+  // Enemy count
+  drawText(`ENEMIGOS: ${remaining}`, W-140, H-7, 9, '#ff8888', 2);
+
+  // Mute indicator
+  const muteLabel = muted ? '🔇 [M]' : '🔊 [M]';
+  drawText(muteLabel, W-6, 20, 12, muted?'#666':'#aaffaa', 2, 'right');
+}
+
+// ═══════════════════════════════════════════
+//  TITLE SCREEN
+// ═══════════════════════════════════════════
+function drawTitle() {
+  drawBG();
+  ctx.fillStyle='rgba(0,0,0,0.80)';
+  ctx.fillRect(50,20,W-100,H-40);
+  ctx.strokeStyle='#f7c948';
+  ctx.lineWidth=3;
+  ctx.strokeRect(50,20,W-100,H-40);
+  // Corner decorations
+  ['#ff4400','#ffcc00','#00ccff','#aa00ff'].forEach((c,i) => {
+    ctx.fillStyle=c;
+    const corners=[[52,22],[W-62,22],[52,H-30],[W-62,H-30]];
+    ctx.fillRect(corners[i][0],corners[i][1],8,8);
+  });
+
+  // Title
+  ctx.save();
+  ctx.shadowColor='#f7c948'; ctx.shadowBlur=20;
+  drawText('⚡ JAVIER MILEI ⚡', W/2, 70, 26, '#f7c948', 4, 'center');
+  ctx.shadowBlur=0; ctx.restore();
+  drawText('LA MOTOSIERRA DEL PUEBLO', W/2, 96, 16, '#ff4400', 3, 'center');
+  drawText('SIDE-SCROLLER EDITION v3', W/2, 114, 11, '#00ccff', 2, 'center');
+
+  drawSprite(SPR_MILEI, W/2 - 9*SC, 122, false, 0);
+
+  drawText('ENEMIGOS:', W/2, 222, 11, '#ffaa00', 2, 'center');
+  const showcase = [0,1,2,3,4,5,6,7];
+  const startX = 44;
+  showcase.forEach((ti,i) => {
+    const t = ETYPES[ti];
+    const ex = startX + i*68;
+    drawSprite(t.sprite, ex, 228, false, 0);
+    drawPillLabel(t.name.replace(/./u,''), ex+t.w*SC/2, 258+t.h*SC/2, 'rgba(0,0,0,0.8)', t.col, 9);
+  });
+
+  if (Math.floor(Date.now()/500)%2===0) {
+    ctx.save();
+    ctx.shadowColor='#fff'; ctx.shadowBlur=10;
+    drawText('▶ PRESIONA ENTER O TOCA LA PANTALLA ◀', W/2, H-50, 12, '#ffffff', 3, 'center');
+    ctx.shadowBlur=0; ctx.restore();
+  }
+  ctx.save();
+  ctx.shadowColor='#f7c948'; ctx.shadowBlur=8;
+  drawText('⚡ SOLDADO DE MILEI SOFTWARE ⚡', W/2, H-28, 11, '#f7c948', 2, 'center');
+  ctx.shadowBlur=0; ctx.restore();
+  drawText('← → ▲ MOVER/SALTAR  |  ⚡ ATACAR  |  M SILENCIAR', W/2, H-12, 9, '#888', 2, 'center');
+}
+
+// ═══════════════════════════════════════════
+//  GAME OVER
+// ═══════════════════════════════════════════
+function drawGameOver() {
+  drawBG();
+  ctx.fillStyle='rgba(0,0,0,0.88)';
+  ctx.fillRect(80,60,W-160,H-120);
+  ctx.strokeStyle='#cc0000'; ctx.lineWidth=3;
+  ctx.strokeRect(80,60,W-160,H-120);
+  ctx.save();
+  ctx.shadowColor='#cc0000'; ctx.shadowBlur=25;
+  drawText('GAME OVER', W/2, 115, 34, '#cc0000', 5, 'center');
+  ctx.shadowBlur=0; ctx.restore();
+  drawText(`PUNTAJE FINAL: ${String(score).padStart(8,'0')}`, W/2, 155, 15, '#ffcc00', 3, 'center');
+  drawText(`FECHA ALCANZADA: ${wave+1}/8`, W/2, 178, 13, '#00ccff', 3, 'center');
+  drawText('"La batalla continua, soldado..."', W/2, 212, 12, '#ff8800', 2, 'center');
+  drawText('- Javier Milei', W/2, 232, 11, '#aaa', 2, 'center');
+  if (Math.floor(Date.now()/500)%2===0)
+    drawText('ENTER / TOCAR — VOLVER AL INICIO', W/2, 272, 12, '#fff', 3, 'center');
+  drawText('⚡ SOLDADO DE MILEI SOFTWARE ⚡', W/2, H-72, 10, '#f7c948', 2, 'center');
+}
+
+// ═══════════════════════════════════════════
+//  WIN SCREEN
+// ═══════════════════════════════════════════
+function drawWin() {
+  drawBG();
+  for (let i=0;i<12;i++) {
+    const cx2=((i*137+frameCount*3)%W);
+    const cy=(((i*97+frameCount*2)%(H-80))+20);
+    ctx.fillStyle=['#f7c948','#ff4400','#00ccff','#aa00ff','#00ff88'][i%5];
+    ctx.fillRect(cx2|0,cy|0,6,6);
+  }
+  ctx.fillStyle='rgba(0,0,10,0.82)';
+  ctx.fillRect(50,30,W-100,H-60);
+  ctx.strokeStyle='#f7c948'; ctx.lineWidth=3;
+  ctx.strokeRect(50,30,W-100,H-60);
+  ctx.save();
+  ctx.shadowColor='#f7c948'; ctx.shadowBlur=30;
+  drawText('VICTORIA!', W/2, 88, 30, '#f7c948', 5, 'center');
+  ctx.shadowBlur=0; ctx.restore();
+  drawText('ARGENTINA SANEADA.', W/2, 122, 15, '#ffffff', 3, 'center');
+  drawText('EL DEFICIT CAYO. LA INFLACION CEDIÓ.', W/2, 145, 12, '#00ff88', 3, 'center');
+  drawText(`PUNTAJE FINAL: ${String(score).padStart(8,'0')}`, W/2, 180, 17, '#ffcc00', 3, 'center');
+  drawText('VIVA LA LIBERTAD, CARAJO!', W/2, 218, 13, '#ff8800', 3, 'center');
+  drawText('- Javier Milei', W/2, 238, 11, '#aaa', 2, 'center');
+  if (Math.floor(Date.now()/500)%2===0)
+    drawText('ENTER / TOCAR — VOLVER AL INICIO', W/2, 274, 12, '#fff', 3, 'center');
+  ctx.save();
+  ctx.shadowColor='#f7c948'; ctx.shadowBlur=10;
+  drawText('⚡ SOLDADO DE MILEI SOFTWARE ⚡', W/2, H-42, 11, '#f7c948', 2, 'center');
+  ctx.shadowBlur=0; ctx.restore();
+}
+
+// ═══════════════════════════════════════════
+//  UTILS
+// ═══════════════════════════════════════════
+function rectsOverlap(ax,ay,aw,ah, bx,by,bw,bh) {
+  return ax<bx+bw && ax+aw>bx && ay<by+bh && ay+ah>by;
+}
+
+// ═══════════════════════════════════════════
+//  MAIN LOOP
+// ═══════════════════════════════════════════
+function loop() {
+  frameCount++;
+  if (screenShake>0) {
+    shakeX=(Math.random()-0.5)*screenShake*1.5;
+    shakeY=(Math.random()-0.5)*screenShake;
+    screenShake=Math.max(0,screenShake-1);
+  } else { shakeX=0; shakeY=0; }
+
+  ctx.save();
+  ctx.translate(shakeX|0, shakeY|0);
+  ctx.clearRect(-5,-5,W+10,H+10);
+
+  if (state==='title') {
+    drawTitle();
+  } else if (state==='playing') {
+    updatePlayer();
+    updateEnemies();
+    updateParts();
+    drawBG();
+    drawPlayer();
+    drawEnemies();
+    drawParts();
+    drawHUD();
+  } else if (state==='gameover') {
+    drawGameOver();
+  } else if (state==='win') {
+    drawWin();
+  }
+
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+// ═══════════════════════════════════════════
+//  CONTROLES TÁCTILES (funciona en móvil Y PC)
+// ═══════════════════════════════════════════
+(function setupTouch() {
+  document.addEventListener('touchmove', function(e){ e.preventDefault(); }, { passive:false });
+
+  function bindHeld(id, keyCode) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    function press(e) { e.preventDefault(); initAudio(); keys[keyCode]=true; el.classList.add('pressed'); }
+    function release(e) { e.preventDefault(); keys[keyCode]=false; el.classList.remove('pressed'); }
+    el.addEventListener('touchstart',  press,   { passive:false });
+    el.addEventListener('touchend',    release, { passive:false });
+    el.addEventListener('touchcancel', release, { passive:false });
+    el.addEventListener('mousedown',   press);
+    el.addEventListener('mouseup',     release);
+    el.addEventListener('mouseleave',  release);
+  }
+
+  bindHeld('btn-left',  'ArrowLeft');
+  bindHeld('btn-right', 'ArrowRight');
+  bindHeld('btn-up',    'ArrowUp');
+
+  var atkBtn = document.getElementById('btn-atk');
+  if (atkBtn) {
+    function triggerAtk(e) {
+      e.preventDefault();
+      initAudio();
+      if (state==='playing') {
+        if (!P.attacking) { P.attacking=true; P.atkFrame=0; chainsawStart(); }
+      } else if (state==='title') {
+        state='playing'; initGame(); bgMusicStart();
+      } else if (state==='gameover'||state==='win') {
+        state='title'; bgMusicStop();
+      }
+      atkBtn.classList.add('pressed');
+      setTimeout(function(){ atkBtn.classList.remove('pressed'); }, 150);
+    }
+    atkBtn.addEventListener('touchstart', triggerAtk, { passive:false });
+    atkBtn.addEventListener('mousedown',  triggerAtk);
+  }
+
+  canvas.addEventListener('touchstart', function(e) {
+    if (state!=='playing') {
+      e.preventDefault();
+      initAudio();
+      if (state==='title') { state='playing'; initGame(); bgMusicStart(); }
+      else if (state==='gameover'||state==='win') { state='title'; bgMusicStop(); }
+    }
+  }, { passive:false });
+
+})();
+</script>
+</body>
+</html>
+wn',  triggerAtk);
+  }
+
+  // Tap en el canvas en pantallas de título/fin
+  canvas.addEventListener('touchstart', e => {
+    // Solo si no tocó un botón
+    if (state !== 'playing') {
+      e.preventDefault();
+      initAudio();
+      if (state === 'title') { state = 'playing'; initGame(); bgMusicStart(); }
+      else if (state === 'gameover' || state === 'win') { state = 'title'; bgMusicStop(); }
+    }
+  }, { passive:false });
+
+})();
+</script>
+</body>
+</html>
